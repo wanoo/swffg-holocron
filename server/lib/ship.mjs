@@ -2,6 +2,7 @@
 // flags.holocron.ship) + tableau de bord agrégé. Porté de l'Archive Holocron ;
 // noms de journaux fournis par la config de campagne (génériques par défaut).
 import { mcpCall, mcpAuthorId, mcpQueue } from './mcp.mjs';
+import { escBasic } from './session-tools.mjs';
 
 export const SHIP_DEFAULTS = { name: 'Vaisseau du groupe', vivres: 60, vivresMax: 60, fuel: 30, fuelMax: 30, usure: 0, hyper: 1 };
 
@@ -51,7 +52,8 @@ export function createShipService({ journalName, logger = console }) {
   const withLock = (fn) => { const run = lock.then(fn, fn); lock = run.catch(() => {}); return run; };
 
   // action : 'get' | 'apply' | 'refuel' | 'fuel' | 'repair' | 'set'
-  async function applyShip(action, payload = {}, who = 'Équipage') {
+  async function applyShip(action, payload = {}, rawWho = 'Équipage') {
+    const who = escBasic(rawWho); // part dans le HTML du chat Foundry
     return withLock(async () => {
       const { jid, pageId, ship } = await shipJournal();
       if (action === 'get') return ship;
@@ -62,7 +64,7 @@ export function createShipService({ journalName, logger = console }) {
         next.vivres = Math.max(0, ship.vivres - days);
         next.fuel = Math.max(0, ship.fuel - fuel);
         next.usure = Math.min(100, ship.usure + usure);
-        const dest = String(payload.label || 'voyage').slice(0, 120);
+        const dest = escBasic(String(payload.label || 'voyage').slice(0, 120));
         log = `<h4>🚀 Voyage — ${dest}</h4><p>🥫 vivres −${days} → <strong>${next.vivres}</strong> · ⛽ carburant −${fuel} → <strong>${next.fuel}</strong> · 🔧 usure +${usure}% → <strong>${next.usure}%</strong></p>`
           + (next.usure > 80 ? '<p>⚠️ Usure critique : [se][se] + test de Mécanique avant chaque saut.</p>' : next.usure > 50 ? '<p>Usure élevée : [se] aux tests de Pilotage/Mécanique.</p>' : '');
       } else if (action === 'refuel') { next.vivres = ship.vivresMax; log = `<h4>🥫 Ravitaillement — ${who}</h4><p>Vivres au maximum (${ship.vivresMax} jours).</p>`; }
@@ -82,7 +84,7 @@ export function createShipService({ journalName, logger = console }) {
 }
 
 // Tableau de bord agrégé (codex / holonet / vaisseau / POI), cache 30 s.
-export function createDashService({ journals }) {
+export function createDashService({ config }) {
   let cache = null;
   return async function dashPayload() {
     const now = Date.now();
@@ -91,6 +93,7 @@ export function createDashService({ journals }) {
       const l = await mcpCall('get_journals', { where: { name } });
       return (Array.isArray(l) ? l : []).find((j) => j && j.name === name) || null;
     };
+    const journals = config().journals; // relu à chaque appel : la config arrive APRÈS le démarrage
     const codexJ = await one(journals.codex);
     const holoJ = await one(journals.holonet);
     const shipJ = await one(journals.ship);

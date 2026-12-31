@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.0 — Foundry 13/14, ponts fiables
+
+- **Foundry 13 minimum, vérifié sur 14.** Requiert swffg-astronavigation ≥ 2.0.5.
+- **Voyages** : le coût est déduit quand l'astronav signale un jet d'Astrogation réussi
+  (hook `swffgAstronav.arrived`). L'ancienne détection ne se déclenchait plus avec le
+  système actuel, et pouvait confondre un autre jet d'Astrogation.
+- **Ponts son / vidéo / image / voyage** : appliqués par un MJ dont le navigateur exécute
+  le module, même quand le compte du connecteur est le « MJ actif » de Foundry.
+- Les ponts n'obéissent qu'aux messages postés par un MJ.
+- Conversion Campaign Codex native, registre des personnages, installation complétée
+  (changements livrés sur l'app web depuis la 2.1.4).
+
 ## 2.1.0 — Widgets embarqués : Ressources du vaisseau & Quest Graph
 
 - **Deux widgets Campaign Codex fondus dans le module** (addon tom3086 intégré,

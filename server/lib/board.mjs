@@ -368,6 +368,14 @@ export function sanitizeBoard(raw) {
 export const HANDOUT_TYPES = ['image', 'audio', 'video', 'chat'];
 const USER_ID = /^[A-Za-z0-9]{16}$/;
 
+/** HTML léger gardé, mais jamais de script/iframe ni de handler en ligne. Filet de sécurité
+ * (du HTML de joueur finit dans Foundry sous un compte MJ) — la vraie barrière côté app web est
+ * la CSP (http.mjs). */
+export const stripActiveHtml = (html) => String(html)
+  .replace(/<\s*\/?\s*(script|iframe|object|embed|form)[^>]*>/gi, '')
+  .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+  .replace(/javascript:/gi, '');
+
 /** Assainit un handout multi-média. Retourne null si rien d'exploitable
  * (chat sans texte, média sans src). Ne jette jamais. */
 export function sanitizeHandout(raw) {
@@ -378,10 +386,7 @@ export function sanitizeHandout(raw) {
     return s.includes('..') ? '' : s; // URL http(s) ou chemin Foundry, jamais de traversée
   })();
   // chat : HTML léger autorisé, mais jamais de script/iframe ni de handler inline
-  const text = String(h.text || '').slice(0, 4000)
-    .replace(/<\s*\/?\s*(script|iframe|object|embed|form)[^>]*>/gi, '')
-    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '');
+  const text = stripActiveHtml(String(h.text || '').slice(0, 4000));
   const targets = [...new Set((Array.isArray(h.targets) ? h.targets : [])
     .map((t) => String(t)).filter((t) => USER_ID.test(t)))].slice(0, 30);
   const out = { type, title: String(h.title || '').slice(0, 120) };

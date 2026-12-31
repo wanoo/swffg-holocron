@@ -23,12 +23,19 @@ class CcNativeMenu extends foundry.applications.api.ApplicationV2 {
 
 /** Dernier coût d'astrogation calculé par l'astronav (hook swffgAstronav.cost). */
 let LAST_COST = null;
-/** Seul le MJ « actif » applique un voyage (évite la double déduction à plusieurs MJ). */
+/** MJ dont le navigateur exécute CE module (annoncés sur le socket au chargement). Le compte du
+ * connecteur (bot MCP) est souvent le « MJ actif » de Foundry mais n'exécute jamais de module :
+ * s'en remettre à lui rendrait muets les ponts son / handout / voyage. */
+const LIVE_GMS = new Set();
+/** Un SEUL MJ applique voyages et ponts (pas de double déduction à plusieurs MJ) : le premier, par
+ * id, des MJ connectés dont le module tourne. */
 const isTripApplier = () => {
   if (!game.user.isGM) return false;
-  const gm = game.users.activeGM ?? game.users.find((u) => u.isGM && u.active);
-  return !gm || gm.id === game.user.id;
+  const live = game.users.filter((u) => u.isGM && u.active && (u.id === game.user.id || LIVE_GMS.has(u.id))).map((u) => u.id).sort();
+  return live[0] === game.user.id;
 };
+/** Les ponts web → Foundry n'obéissent qu'aux messages postés par un MJ (le connecteur en est un). */
+const fromGM = (msg) => Boolean(msg.author?.isGM);
 
 Hooks.once("init", () => {
   const S = (key, def, extra = {}) => game.settings.register(MOD, key, {
@@ -120,19 +127,11 @@ Hooks.on("swffgAstronav.cost", (cost) => {
   foundry.applications.instances.get("swffg-holocron-app")?.render();
 });
 
-/* Réception d'un voyage : un jet d'Astrogation RÉUSSI applique le coût au vaisseau et déplace le POI.
-   (L'astronav bouge déjà son marqueur ; ici on déduit flags.holocron.ship + met à jour le journal.) */
-Hooks.on("ffgDiceMessage", async (roll) => {
-  if (!isTripApplier()) return;
+/* Réception d'un voyage : l'astronav signale un jet d'Astrogation RÉUSSI (hook swffgAstronav.arrived,
+   il a déjà déplacé son marqueur) ; ici on déduit flags.holocron.ship + met à jour le journal. */
+Hooks.on("swffgAstronav.arrived", async ({ from = "", to } = {}) => {
+  if (!to || !isTripApplier()) return;
   try {
-    const trip = roll?.data?.astronavTrip;
-    const txt = [roll?.flavorText, roll?.data?.description, roll?.data?.skillName].filter(Boolean).join(" | ");
-    if (!trip && !/astrogation/i.test(txt)) return;            // pas un jet d'astrogation
-    const net = (roll?.ffg?.success || 0) - (roll?.ffg?.failure || 0);
-    if (net <= 0) return;                                       // échec : ni coût ni déplacement
-    const to = trip?.to || LAST_COST?.to;
-    if (!to) return;
-    const from = trip?.from || LAST_COST?.from || "";
     // coût calculé pour CE trajet s'il correspond, sinon simple déplacement (déduction nulle)
     const c = (LAST_COST && LAST_COST.to === to) ? LAST_COST : { days: 0, fuel: 0, usure: 0 };
     await applyTrip({ days: c.days || 0, fuel: c.fuel || 0, usure: c.usure || 0, from, to });
@@ -144,12 +143,9 @@ Hooks.on("ffgDiceMessage", async (roll) => {
    tous les clients (shareImage) puis supprime la requête — même pont que les jets. */
 Hooks.on("createChatMessage", async (msg) => {
   const req = msg.flags?.holocron?.showImage;
-  if (!req?.src || !isTripApplier()) return;
+  if (!req?.src || !fromGM(msg) || !isTripApplier()) return;
   try {
-    const IPv13 = foundry.applications?.apps?.ImagePopout;             // v13 : ApplicationV2 ({src,…})
-    const popout = IPv13
-      ? new IPv13({ src: req.src, window: { title: req.title || "Holocron" }, shareable: true })
-      : new ImagePopout(req.src, { title: req.title || "Holocron", shareable: true }); // v12 : (src, options)
+    const popout = new foundry.applications.apps.ImagePopout({ src: req.src, window: { title: req.title || "Holocron" }, shareable: true });
     await popout.render(true);
     await popout.shareImage();
   } catch (e) { console.warn("swffg-holocron | show-image", e); }
@@ -163,7 +159,7 @@ Hooks.on("createChatMessage", async (msg) => {
    lecture selon le mode de la playlist), puis supprime la requête. */
 Hooks.on("createChatMessage", async (msg) => {
   const req = msg.flags?.holocron?.sound;
-  if (!req?.playlist || !isTripApplier()) return;
+  if (!req?.playlist || !fromGM(msg) || !isTripApplier()) return;
   try {
     const pl = game.playlists.getName(req.playlist) ?? game.playlists.get(req.playlist);
     if (!pl) { console.warn(`swffg-holocron | playlist introuvable : ${req.playlist}`); return; }
@@ -194,17 +190,13 @@ async function renderHandout({ type, src, title }) {
   try {
     if (type === "video") {
       const content = `<video src="${esc(src)}" controls autoplay style="max-width:100%;display:block;margin:auto"></video>`;
-      const D2 = foundry.applications?.api?.DialogV2; // v12/v13
-      if (D2) {
-        new D2({
-          window: { title: `🎬 ${name}` },
-          content,
-          position: { width: 640 },
-          buttons: [{ action: "close", label: t("common.close"), default: true }],
-        }).render(true);
-      } else {
-        new Dialog({ title: `🎬 ${name}`, content, buttons: { close: { label: t("common.close") } } }, { width: 640 }).render(true);
-      }
+      const D2 = foundry.applications.api.DialogV2;
+      new D2({
+        window: { title: `🎬 ${name}` },
+        content,
+        position: { width: 640 },
+        buttons: [{ action: "close", label: t("common.close"), default: true }],
+      }).render(true);
     } else if (type === "audio") {
       const AH = foundry.audio?.AudioHelper ?? globalThis.AudioHelper; // v13 namespacé / v12
       await AH.play({ src, volume: 0.8, loop: false }, false); // LOCAL — jamais broadcast
@@ -215,7 +207,7 @@ async function renderHandout({ type, src, title }) {
 
 Hooks.on("createChatMessage", async (msg) => {
   const req = msg.flags?.holocron?.handout;
-  if (!req || !["audio", "video"].includes(req.type) || !isTripApplier()) return;
+  if (!req || !["audio", "video"].includes(req.type) || !fromGM(msg) || !isTripApplier()) return;
   try {
     const targets = (Array.isArray(req.targets) ? req.targets : []).filter((id) => game.users.get(id));
     const payload = { action: "handout", type: req.type, src: String(req.src || ""), title: String(req.title || ""), targets };
@@ -232,11 +224,20 @@ Hooks.on("createChatMessage", async (msg) => {
 Hooks.once("ready", async () => {
   // Réception des handouts audio/vidéo ciblés (chaque client, MJ ou joueur) :
   // on ne rend que si on est visé (targets vide = toute la table).
-  game.socket.on(HANDOUT_CHANNEL, (data) => {
+  game.socket.on(HANDOUT_CHANNEL, (data, senderId) => {
+    const sender = game.users.get(senderId ?? data?.user);   // Foundry 14 transmet l'id de l'émetteur
+    if (data?.action === "gm-here") {          // présence des MJ dont le module tourne (cf. isTripApplier)
+      if (!sender?.isGM) return;
+      LIVE_GMS.add(sender.id);
+      if (data.ask && game.user.isGM) game.socket.emit(HANDOUT_CHANNEL, { action: "gm-here", user: game.user.id });
+      return;
+    }
+    if (senderId && !sender?.isGM) return;     // un handout ne vient que d'un MJ
     if (data?.action !== "handout" || !["audio", "video"].includes(data.type)) return;
     if (!handoutForMe(Array.isArray(data.targets) ? data.targets : [])) return;
     renderHandout(data);
   });
+  if (game.user.isGM) game.socket.emit(HANDOUT_CHANNEL, { action: "gm-here", ask: true, user: game.user.id });
   // Widgets CC embarqués (Resource Bar, Quest Graph, Ressources du vaisseau) —
   // enregistrés AVANT l'installation (qui pose le widget vaisseau sur la fiche).
   try { registerHolocronWidgets(); } catch (e) { console.warn("swffg-holocron | widgets", e); }
