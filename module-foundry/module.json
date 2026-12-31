@@ -2,15 +2,15 @@
   "id": "swffg-holocron",
   "title": "SWFFG Holocron — Poste de commande de campagne",
   "description": "Le poste de commande de votre campagne Star Wars FFG : vaisseau partagé du groupe (vivres, carburant, usure — voyages appliqués depuis l'Astronav), tableau de bord holographique (allégeance, équipage, alignement des PNJ, HoloNet, mondes d'intérêt) et boîte à outils MJ (test de Peur, points de Destin, dégâts de groupe, blessures critiques, fin de rencontre, initiative, générateur de boutiques). Your Star Wars FFG campaign command deck: shared party ship, holographic dashboard and GM toolbox.",
-  "version": "2.1.4",
+  "version": "2.2.0",
   "authors": [
     {
       "name": "wanoo"
     }
   ],
   "compatibility": {
-    "minimum": "12",
-    "verified": "13"
+    "minimum": "13",
+    "verified": "14"
   },
   "socket": true,
   "relationships": {
@@ -27,7 +27,7 @@
         "type": "module",
         "reason": "Calculateur d'astrogation, carte galactique, atlas MEJ des mondes et marqueur « vous êtes ici » du vaisseau.",
         "compatibility": {
-          "minimum": "1.7.2"
+          "minimum": "2.0.5"
         }
       },
       {

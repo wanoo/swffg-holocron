@@ -10,9 +10,8 @@
 // dans vendor/, ou fourni via FOUNDRY_GATEWAY_BIN (dev : target/release local).
 // Règle d'or : le monde Foundry n'aime pas les appels concurrents →
 // mcpQueue() sérialise TOUT (sync d'arrière-plan comme routes MJ).
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { randomBytes } from 'node:crypto';
 
 let cfg = { mode: 'none', url: '', bin: null, credsJson: '', logger: console };
 
@@ -80,7 +79,8 @@ let rid = 1000;
 async function httpRpc(payload) {
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
   if (httpSid) headers['mcp-session-id'] = httpSid;
-  const resp = await fetch(cfg.url, { method: 'POST', headers, body: JSON.stringify(payload) });
+  // délai max : la file est UNIQUE, un appel sans réponse gèlerait tout le site
+  const resp = await fetch(cfg.url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(60_000) });
   httpSid = resp.headers.get('mcp-session-id') || httpSid;
   const body = await resp.text();
   pendingBytes += body.length;
@@ -112,9 +112,23 @@ let child = null;
 let childReady = null;      // promesse résolue quand /health répond
 let respawnDelay = 5000;    // backoff (5 s → 60 s max)
 
+// Le gateway (≥ 1.7) authentifie par jetons biscuit : paire de clés racine + jeton
+// ÉPHÉMÈRES, refaits à chaque démarrage du sidecar (rien à configurer ni à stocker).
+function sidecarAuth() {
+  const run = (args, env = {}) => execFileSync(cfg.bin, args, { env: { ...process.env, ...env }, encoding: 'utf8' });
+  const keys = run(['--generate-mcp-key']);
+  const priv = /^MCP_ROOT_PRIVATE_KEY=(\S+)/m.exec(keys)?.[1];
+  const pub = /^MCP_ROOT_PUBLIC_KEY=(\S+)/m.exec(keys)?.[1];
+  if (!priv || !pub) throw new Error('gateway : --generate-mcp-key illisible (binaire trop ancien ?)');
+  const token = run(['--mint-token', 'holocron', '--days', '3650'], { MCP_ROOT_PRIVATE_KEY: priv })
+    .split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+  if (!token) throw new Error('gateway : --mint-token sans jeton');
+  return { pub, token };
+}
+
 function startSidecar() {
-  const secret = randomBytes(24).toString('hex');
-  cfg.url = `http://127.0.0.1:${SIDECAR_PORT}/mcp-${secret}`;
+  const { pub, token } = sidecarAuth();
+  cfg.url = `http://127.0.0.1:${SIDECAR_PORT}/mcp-${token}`;
   httpSid = null;
   cfg.logger.log(`[mcp] démarrage du gateway sidecar : ${cfg.bin} (port ${SIDECAR_PORT})`);
   child = spawn(cfg.bin, [], {
@@ -122,7 +136,7 @@ function startSidecar() {
     env: {
       ...process.env,
       PORT: String(SIDECAR_PORT),
-      MCP_SECRET: secret,
+      MCP_ROOT_PUBLIC_KEY: pub,
       FOUNDRY_CREDENTIALS_JSON: cfg.credsJson,
     },
   });

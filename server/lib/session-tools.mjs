@@ -9,6 +9,8 @@ const RESULT = { success: '[su]', failure: '[fa]', advantage: '[ad]', threat: '[
 
 // Poste un jet dans le chat Foundry : soit un pool proposé (bouton
 // .ffg-pool-to-player côté starwarsffg), soit un résultat déjà calculé.
+export const escBasic = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
 export async function postRoll({ player, description, pool = {}, result = null, skillName = '' }) {
   const cleanPool = {};
   for (const k of Object.keys(GLYPH)) {
@@ -17,16 +19,16 @@ export async function postRoll({ player, description, pool = {}, result = null, 
   }
   const poolTxt = Object.entries(cleanPool).map(([k, v]) => GLYPH[k].repeat(v)).join('') || '—';
   const who = String(player || 'Joueur').slice(0, 40);
-  const desc = String(description || 'Jet').slice(0, 200);
+  const desc = String(description || 'Jet').replace(/[<>]/g, '').slice(0, 200); // jamais de balise : ce libellé finit dans une carte de chat
   let content;
   if (result && typeof result === 'object') {
     const syms = Object.entries(RESULT).map(([k, g]) => g.repeat(Math.min(Number(result[k] || 0), 20))).join('');
     const ok = Number(result.success || 0) > 0;
-    content = `<h4>🎲 ${who} — ${desc}</h4><p>Pool : ${poolTxt}</p>`
+    content = `<h4>🎲 ${escBasic(who)} — ${escBasic(desc)}</h4><p>Pool : ${poolTxt}</p>`
       + `<p><strong>${ok ? '✅ Réussite' : Number(result.failure || 0) > 0 ? '❌ Échec' : '➖ Neutre'}</strong> : ${syms || 'aucun symbole net'}</p>`
       + `<p style="font-size:.85em;opacity:.8">Lancé depuis le Holocron</p>`;
   } else {
-    content = `<h4>🎲 ${who} — ${desc}</h4><p>Pool proposé : ${poolTxt}</p>`
+    content = `<h4>🎲 ${escBasic(who)} — ${escBasic(desc)}</h4><p>Pool proposé : ${poolTxt}</p>`
       + `<button class="ffg-pool-to-player">Ouvrir le jet dans Foundry</button>`;
   }
   await mcpCall('create_document', { type: 'ChatMessage', data: [{
@@ -88,7 +90,7 @@ export async function requestRoll({ token, player, characterId, description, poo
     if (v > 0) cleanPool[k] = Math.min(v, 15);
   }
   const who = String(player || 'Joueur').slice(0, 40);
-  const desc = String(description || 'Jet').slice(0, 200);
+  const desc = String(description || 'Jet').replace(/[<>]/g, '').slice(0, 200); // jamais de balise : ce libellé finit dans une carte de chat
   const actor = ID_RE.test(String(characterId || '')) ? String(characterId) : undefined;
   const label = `${who} — ${desc}`;
 
@@ -118,7 +120,7 @@ export async function requestRoll({ token, player, characterId, description, poo
     author,
     speaker,
     whisper: [author],
-    content: `<p style="opacity:.55;font-size:.85em">🎲 ${who} prépare un jet — ${desc} · ${poolTxt}</p>`,
+    content: `<p style="opacity:.55;font-size:.85em">🎲 ${escBasic(who)} prépare un jet — ${escBasic(desc)} · ${poolTxt}</p>`,
     flags: {
       holocron: { req: true, token: String(token), skill: String(skillName || ''), description: desc },
       starwarsffg: {
@@ -209,7 +211,6 @@ const HANDOUT_EXT = {
   audio: /\.(mp3|ogg|wav|m4a|flac|webm)(\?.*)?$/i,
   video: /\.(mp4|webm|m4v|ogv)(\?.*)?$/i,
 };
-const escBasic = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 /** Assainit ET valide un handout entrant (route POST /api/gm/foundry/handout).
  * Jette une erreur claire si le payload est inexploitable. */

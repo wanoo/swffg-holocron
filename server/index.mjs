@@ -3,7 +3,7 @@
 // (/api/content/*), pilote (/api/gm/foundry/*) et écrit (éditeur → journaux).
 // Zéro dépendance runtime (le connecteur embarqué est une dépendance optionnelle).
 import { createServer } from 'node:http';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, dirname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,8 +62,14 @@ const bible = createBibleService({ store, config: cc, writer, logger: console })
 // Préparation : checklist d'acte dérivée, import des combats de la bible,
 // régénération du registre des personnages.
 const prep = createPrepService({ store, config: cc, writer, encounters, gmSheets });
-const dashPayload = createDashService({ journals: campaignConfig(store).journals });
-const shipSvc = () => createShipService({ journalName: cc().journals.ship });
+const dashPayload = createDashService({ config: cc });
+// UN service par journal vaisseau : son verrou lecture-modif-écriture ne protège que s'il est partagé.
+const shipSvcs = new Map();
+const shipSvc = () => {
+  const name = cc().journals.ship;
+  if (!shipSvcs.has(name)) shipSvcs.set(name, createShipService({ journalName: name }));
+  return shipSvcs.get(name);
+};
 const astro = createAstroService({ publicDir: PUBLIC_DIR, config: cc, store });
 const serveStatic = makeStatic(PUBLIC_DIR);
 
@@ -113,6 +119,11 @@ function lazyAdversaries() {
 
 // --- proxy assets MJ (spoilers derrière auth, cache disque) -------------------------
 const assetCacheDir = join(ENV.dataDir, 'cache', 'assets');
+// Copie locale d'un asset Foundry, valable 1 jour : au-delà on le redemande (image remplacée sous le même nom).
+async function cachedAsset(cachePath) {
+  if (Date.now() - (await stat(cachePath)).mtimeMs > 86_400_000) throw new Error('périmé');
+  return readFile(cachePath);
+}
 async function proxyAsset(req, res, rel, session) {
   const key = (new URL(req.url, 'http://x')).searchParams.get('k');
   const cookieKey = (/(?:^|;\s*)gmkey=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
@@ -122,7 +133,7 @@ async function proxyAsset(req, res, rel, session) {
   if (!/^worlds\//.test(clean)) return sendJSON(res, 400, { error: 'chemin invalide' });
   const cachePath = join(assetCacheDir, clean.replace(/[^a-zA-Z0-9._-]/g, '_'));
   try {
-    const buf = await readFile(cachePath);
+    const buf = await cachedAsset(cachePath);
     res.writeHead(200, { 'Content-Type': MIME['.' + clean.split('.').pop()] || 'application/octet-stream', 'Cache-Control': 'private, max-age=86400' });
     return res.end(buf);
   } catch { /* pas en cache */ }
@@ -150,7 +161,7 @@ async function proxyPublicAsset(req, res, rel) {
   if (/(^|\/)gm-/.test(clean)) return sendJSON(res, 403, { error: 'visuel réservé MJ' });
   const cachePath = join(assetCacheDir, 'pub_' + clean.replace(/[^a-zA-Z0-9._-]/g, '_'));
   try {
-    const buf = await readFile(cachePath);
+    const buf = await cachedAsset(cachePath);
     res.writeHead(200, { 'Content-Type': MIME['.' + ext] || 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' });
     return res.end(buf);
   } catch { /* pas en cache */ }
@@ -169,7 +180,7 @@ async function proxyPublicAsset(req, res, rel) {
 async function handleApi(req, res, urlPath) {
   const parts = urlPath.replace(/^\/api\/?/, '').split('?')[0].split('/').filter(Boolean);
   const q = new URL(urlPath, 'http://x').searchParams;
-  const session = sessionFrom(req);
+  const session = sessionFrom(req, store.get('users'));
 
   if (req.method === 'OPTIONS') { cors(res); res.writeHead(204); return res.end(); }
   if (parts[0] === 'health') return sendJSON(res, 200, { ok: true, mode, collections: Object.fromEntries(store.status) });
@@ -190,7 +201,7 @@ async function handleApi(req, res, urlPath) {
     const ok = await validateFoundryLogin(user._id, String(body.password ?? ''));
     if (!ok) return sendJSON(res, 401, { error: 'mot de passe invalide' });
     const payload = { userId: user._id, name: user.name, role: user.role, character: user.character };
-    setSessionCookie(res, payload);
+    setSessionCookie(res, payload, req.headers['x-forwarded-proto'] === 'https');
     return sendJSON(res, 200, { ok: true, me: payload });
   }
   if (parts[0] === 'logout' && req.method === 'POST') { clearSessionCookie(res); return sendJSON(res, 200, { ok: true }); }
@@ -373,7 +384,11 @@ async function handleApi(req, res, urlPath) {
   /* ---------------------------------------------------------------- MJ ------ */
   if (parts[0] === 'gm') {
     if (parts[1] === 'asset') return proxyAsset(req, res, decodeURIComponent(parts.slice(2).join('/')), session);
-    if (!gmOK(req, session)) return sendJSON(res, 401, { error: 'réservé MJ — connecte-toi avec un compte MJ Foundry' });
+    if (!gmOK(req, session)) {
+      // une mauvaise clé MJ compte comme un essai de mot de passe (anti force brute)
+      if (req.headers['x-gm-key'] && rateLimited(req, 5)) return sendJSON(res, 429, { error: 'trop de tentatives' });
+      return sendJSON(res, 401, { error: 'réservé MJ — connecte-toi avec un compte MJ Foundry' });
+    }
     const id = parts[2] ? decodeURIComponent(parts[2]) : null;
 
     // Favoris MEJ (marque-pages) du MJ connecté — lecture + ajout/retrait (écrit le flag User).

@@ -34,17 +34,26 @@ function verify(token) {
   } catch { return null; }
 }
 
-export function sessionFrom(req) {
+// `users` = liste Foundry synchronisée. Le cookie ne prouve que l'IDENTITÉ : le rôle et le
+// personnage sont relus à chaque requête, et un compte supprimé de Foundry perd sa session.
+// Liste absente (démarrage à froid, avant la 1re synchro) : on garde le contenu du cookie.
+export function sessionFrom(req, users = null) {
   if (!authEnabled()) return null;
   const cookies = String(req.headers.cookie || '');
   const m = cookies.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
-  return m ? verify(decodeURIComponent(m[1])) : null;
+  let token = '';
+  try { token = m ? decodeURIComponent(m[1]) : ''; } catch { return null; }
+  const session = verify(token);
+  if (!session || !Array.isArray(users) || !users.length) return session;
+  const u = users.find((x) => x._id === session.userId);
+  return u ? { ...session, name: u.name, role: u.role, character: u.character } : null;
 }
 
-export function setSessionCookie(res, payload) {
+// `secure` : vrai quand la requête est arrivée en https (le cookie ne voyage alors jamais en clair).
+export function setSessionCookie(res, payload, secure = false) {
   const token = sign({ ...payload, exp: Date.now() + TTL_MS });
   res.setHeader('Set-Cookie',
-    `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${TTL_MS / 1000}`);
+    `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${TTL_MS / 1000}${secure ? '; Secure' : ''}`);
 }
 export function clearSessionCookie(res) {
   res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
@@ -59,8 +68,10 @@ export async function validateFoundryLogin(userid, password) {
   const cookie = (r1.headers.get('set-cookie') || '').split(';')[0];
   const r2 = await fetch(`${FOUNDRY_BASE}/join`, {
     method: 'POST', redirect: 'manual',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
-    body: JSON.stringify({ action: 'join', userid, password }),
+    // Foundry 14 refuse (400) un POST /join sans en-tête Origin
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: new URL(FOUNDRY_BASE).origin },
+    // Foundry 13 lit `userid`, Foundry 14 ne lit plus que `userId` : on envoie les deux
+    body: JSON.stringify({ action: 'join', userid, userId: userid, password }),
   });
   if (r2.status !== 200) return false;
   try { return (await r2.json())?.status === 'success'; }

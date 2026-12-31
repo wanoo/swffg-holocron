@@ -56,7 +56,8 @@ export function readBody(req, limit = 2_000_000) {
     let data = '';
     req.on('data', (c) => {
       data += c;
-      if (data.length > limit) reject(new Error('corps trop volumineux'));
+      // on COUPE la connexion : sans ça le reste du corps continuerait de s'empiler en mémoire
+      if (data.length > limit) { reject(new Error('corps trop volumineux')); req.destroy(); }
     });
     req.on('end', () => resolve(data));
     req.on('error', reject);
@@ -65,7 +66,9 @@ export function readBody(req, limit = 2_000_000) {
 
 const rlHits = new Map();
 export function rateLimited(req, max = 8, windowMs = 60_000) {
-  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '?').split(',')[0].trim();
+  // DERNIÈRE valeur de X-Forwarded-For : celle ajoutée par notre proxy. Les précédentes sont
+  // fournies par le client, qui s'offrirait sinon une nouvelle « adresse » à chaque requête.
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '?').split(',').at(-1).trim();
   const now = Date.now();
   const hits = (rlHits.get(ip) || []).filter((t) => now - t < windowMs);
   if (hits.length >= max) { rlHits.set(ip, hits); return true; }
@@ -85,7 +88,11 @@ export function makeStatic(publicDir) {
       const s = await stat(filePath);
       if (s.isDirectory()) return serveStatic(req, res, rel.replace(/\/?$/, '/index.html'));
       const buf = await readFile(filePath);
-      res.writeHead(200, { 'Content-Type': MIME[extname(filePath)] || 'application/octet-stream' });
+      const type = MIME[extname(filePath)] || 'application/octet-stream';
+      // Les notes des joueurs sont du HTML affiché tel quel : la page n'exécute QUE ses propres
+      // fichiers de script (ni <script> en ligne, ni onerror=…, ni javascript:).
+      const csp = type.startsWith('text/html') ? { 'Content-Security-Policy': "script-src 'self'; object-src 'none'; base-uri 'self'" } : {};
+      res.writeHead(200, { 'Content-Type': type, ...csp });
       res.end(buf);
     } catch {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });

@@ -6,6 +6,7 @@
 import { mcpCall } from './mcp.mjs';
 import { mergeUiConfig } from './config.mjs';
 import { resolveCategories } from './transform/categories.mjs';
+import { stripActiveHtml } from './board.mjs';
 
 /* --- Dossiers MJ : gabarit narratif d'une entité -----------------------------
  * Champs du dossier et leur borne. Miroir de l'affichage de fiche
@@ -32,7 +33,8 @@ export function createWriteService({ store, config, logger = console }) {
   const findByChapter = (chapId) => idx().find((j) => j.flags?.holocron?.gmChapter === chapId);
   const findById = (fid) => idx().find((j) => j._id === fid);
 
-  async function writePage(jid, pageId, html, rev) {
+  async function writePage(jid, pageId, rawHtml, rev) {
+    const html = stripActiveHtml(rawHtml);
     await mcpCall('modify_document', {
       type: 'JournalEntryPage', _id: pageId, parent_uuid: `JournalEntry.${jid}`,
       updates: [{ 'text.content': html }],
